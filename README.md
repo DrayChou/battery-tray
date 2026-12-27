@@ -8,8 +8,9 @@ Windows 右下角托盘多设备电量监控，使用 Rust 编写，不依赖任
 - 常驻系统托盘，托盘图标直接显示主设备电量数字（优先鼠标）
 - 鼠标悬停显示电量摘要
 - 左键 / 右键托盘图标打开设备列表：设备名、电量、充电状态、数据来源
+- 设备列表菜单内含「USB 设备」「蓝牙设备」两个子菜单，列出当前插着的 USB 设备和全部已配对蓝牙设备
 - 多设备同时展示，不再一次只能绑定一个设备
-- 在线时每 15 秒轮询；离线或没有可读设备时每 5 秒重试
+- 在线时每 15 秒轮询；没有在线电量设备时每 5 秒重试
 - 设备休眠或离线时保留最后一次读数；最近读数持久化到 `%LOCALAPPDATA%\battery-tray\state.tsv`，重启程序后仍可显示
 
 ## 电量来源
@@ -30,8 +31,23 @@ Windows 右下角托盘多设备电量监控，使用 Rust 编写，不依赖任
    - 从 HID Value Caps 中查找 Battery Strength（`0x06:0x20`）或 Battery System Absolute State of Charge（`0x85:0x65`）
    - 从 Feature Report / Input Report 读取电量
 
+4. **Android 设备（ADB）**
+   - 自动在 `PATH`、`ANDROID_HOME`、`ANDROID_SDK_ROOT`、`%LOCALAPPDATA%\Android\Sdk\platform-tools` 查找 `adb.exe`
+   - 执行 `adb devices -l` 和 `adb -s <serial> shell dumpsys battery`，读取 `level` / `scale` / `status`
+   - 支持 USB 和无线 ADB 连接的安卓手机/平板，只读查询，无需安装额外驱动
+
+## 设备清单
+
+托盘菜单里有两个只读清单子菜单：
+
+- **USB 设备**：通过 SetupAPI 枚举当前存在的 USB 设备，显示 BusReportedDeviceDesc / FriendlyName 与 `VID:PID`，过滤 root hub 与内置 Intel 蓝牙适配器
+- **蓝牙设备**：列出所有已配对蓝牙设备及连接状态；Windows 有电量缓存的会同时显示百分比，未连接的显示「离线」
+
 ## 已知限制
 
+- 系统里没有 `adb` 时不会显示 Android 设备；`dumpsys battery` 的 `status` 由设备固件/ROM 上报，个别设备状态位可能不标准。
+- 蓝牙清单里的离线设备电量是 Windows 缓存的最后一次读数，可能过期。
+- USB 清单只展示设备名和 VID:PID，不等于都有电量数据；没有电量来源的设备不会出现在顶部电量列表。
 - 部分 2.4G 接收器（例如 AULA S99Pro 的 `1A2C:7FFF`）厂商通道只写、不提供电量查询，无法在 2.4G 模式下读取电量；这类键盘需要切到蓝牙模式并配对后，通过 Windows 蓝牙电量属性读取（仍取决于键盘固件是否准确）。
 - 不同品牌的私有 2.4G 协议不通用，需要逐家适配；本项目只内置了上述几类来源。
 - 蓝牙设备的电量来自 Windows 已缓存的设备属性，设备断开或休眠后可能保留旧值或消失。

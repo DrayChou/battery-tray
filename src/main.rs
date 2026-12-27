@@ -44,6 +44,7 @@ const CMD_EXIT: usize = 2;
 const CMD_DEVICE_BASE: usize = 1000;
 
 const MF_STRING: u32 = 0x0000;
+const MF_POPUP: u32 = 0x0010;
 const MF_SEPARATOR: u32 = 0x0800;
 const MF_DISABLED: u32 = 0x0002;
 const MF_GRAYED: u32 = 0x0001;
@@ -59,6 +60,8 @@ struct CachedDevice {
 
 struct Shared {
     devices: Vec<CachedDevice>,
+    usb: Vec<String>,
+    bluetooth_list: Vec<String>,
     dirty: bool,
 }
 
@@ -71,6 +74,7 @@ fn kind_static(value: &str) -> &'static str {
     match value {
         "鼠标" => "鼠标",
         "键盘" => "键盘",
+        "手机" => "手机",
         "手柄" => "手柄",
         "遥控器" => "遥控器",
         "耳机" => "耳机",
@@ -119,6 +123,7 @@ fn load_state() -> Vec<CachedDevice> {
                     percent,
                     charging: parts[4] == "1",
                     full: parts[5] == "1",
+                    connected: false,
                     source: source_static(parts[6]),
                 },
                 online: false,
@@ -221,31 +226,34 @@ fn worker_loop(shared: Arc<Mutex<Shared>>) {
         let due = last_poll.map_or(true, |t| t.elapsed() >= next_delay)
             || REFRESH_REQUESTED.swap(false, Ordering::Relaxed);
         if due {
-            let found = providers::poll_all();
+            let output = providers::poll_all();
             let now = Instant::now();
             let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
             for entry in &mut state.devices {
                 entry.online = false;
             }
-            for dev in found {
+            for dev in output.devices {
+                let connected = dev.connected;
                 if let Some(entry) = state.devices.iter_mut().find(|e| e.dev.key == dev.key) {
                     entry.dev = dev;
-                    entry.online = true;
+                    entry.online = connected;
                     entry.last_seen = now;
                 } else {
                     state.devices.push(CachedDevice {
                         dev,
-                        online: true,
+                        online: connected,
                         last_seen: now,
                     });
                 }
             }
+            state.usb = output.usb;
+            state.bluetooth_list = output.bluetooth;
             state
                 .devices
                 .retain(|e| e.online || e.last_seen.elapsed() < Duration::from_secs(24 * 60 * 60));
             save_state(&state.devices);
-            let all_online = !state.devices.is_empty() && state.devices.iter().all(|e| e.online);
-            next_delay = if all_online {
+            let any_online = state.devices.iter().any(|e| e.online);
+            next_delay = if any_online {
                 POLL_INTERVAL_ONLINE
             } else {
                 POLL_INTERVAL_RETRY
@@ -280,11 +288,31 @@ unsafe fn append_menu_text(menu: HMENU, flags: u32, id: usize, text: &str) {
     AppendMenuW(menu, flags, id, ptr);
 }
 
+unsafe fn add_submenu(menu: HMENU, label: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    let submenu = CreatePopupMenu();
+    if submenu.is_null() {
+        return;
+    }
+    for (i, item) in items.iter().enumerate() {
+        append_menu_text(submenu, MF_STRING, CMD_DEVICE_BASE + 100 + i, item);
+    }
+    let text = format!("{label} ({})", items.len());
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    AppendMenuW(menu, MF_POPUP | MF_STRING, submenu as usize, wide.as_ptr());
+}
+
 unsafe fn show_menu(hwnd: HWND) {
     let Some(shared) = SHARED.get() else {
         return;
     };
     let rows = snapshot_rows(shared);
+    let (usb_items, bluetooth_items) = {
+        let state = shared.lock().unwrap_or_else(|e| e.into_inner());
+        (state.usb.clone(), state.bluetooth_list.clone())
+    };
     let menu = CreatePopupMenu();
     if menu.is_null() {
         return;
@@ -315,6 +343,11 @@ unsafe fn show_menu(hwnd: HWND) {
         }
     }
     append_menu_text(menu, MF_SEPARATOR, 0, "");
+    add_submenu(menu, "USB 设备", &usb_items);
+    add_submenu(menu, "蓝牙设备", &bluetooth_items);
+    if !usb_items.is_empty() || !bluetooth_items.is_empty() {
+        append_menu_text(menu, MF_SEPARATOR, 0, "");
+    }
     append_menu_text(menu, MF_STRING, CMD_REFRESH, "立即刷新");
     append_menu_text(menu, MF_STRING, CMD_EXIT, "退出");
 
@@ -401,23 +434,37 @@ unsafe extern "system" fn wnd_proc(
 }
 
 fn print_once() {
-    let devices = providers::poll_all();
-    if devices.is_empty() {
+    let output = providers::poll_all();
+    if output.devices.is_empty() {
         println!("未发现可读取电量的设备");
-        return;
+    } else {
+        for d in output.devices {
+            let status = if !d.connected {
+                " 离线"
+            } else if d.full {
+                " 已充满"
+            } else if d.charging {
+                " 充电中"
+            } else {
+                ""
+            };
+            println!(
+                "[{}] {}  {}%{}  ({})",
+                d.kind, d.name, d.percent, status, d.source
+            );
+        }
     }
-    for d in devices {
-        let status = if d.full {
-            " 已充满"
-        } else if d.charging {
-            " 充电中"
-        } else {
-            ""
-        };
-        println!(
-            "[{}] {}  {}%{}  ({})",
-            d.kind, d.name, d.percent, status, d.source
-        );
+    if !output.usb.is_empty() {
+        println!("\nUSB 设备:");
+        for item in output.usb {
+            println!("  {item}");
+        }
+    }
+    if !output.bluetooth.is_empty() {
+        println!("\n蓝牙设备:");
+        for item in output.bluetooth {
+            println!("  {item}");
+        }
     }
 }
 
@@ -431,6 +478,8 @@ fn main() {
     let has_cache = !cached.is_empty();
     let shared = Arc::new(Mutex::new(Shared {
         devices: cached,
+        usb: Vec::new(),
+        bluetooth_list: Vec::new(),
         dirty: has_cache,
     }));
     let _ = SHARED.set(shared.clone());

@@ -170,6 +170,7 @@ pub fn poll() -> Vec<DeviceBattery> {
             percent,
             charging,
             full,
+            connected: true,
             source: "ATK/VXE HID",
         });
     }

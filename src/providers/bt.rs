@@ -79,9 +79,16 @@ const K_BT_BATTERY: DEVPROPKEY = DEVPROPKEY {
 struct Entry {
     main_name: Option<String>,
     any_name: String,
+    main: bool,
     connected: bool,
     conn_seen: bool,
     percent: Option<u8>,
+}
+
+#[derive(Default)]
+pub struct BtPoll {
+    pub devices: Vec<DeviceBattery>,
+    pub inventory: Vec<String>,
 }
 
 fn strip_service_suffix(name: &str) -> String {
@@ -172,7 +179,7 @@ fn guid_key(g: &GUID) -> String {
     )
 }
 
-pub fn poll() -> Vec<DeviceBattery> {
+pub fn poll_full() -> BtPoll {
     let mut entries: HashMap<String, Entry> = HashMap::new();
     unsafe {
         let devs = SetupDiGetClassDevsW(
@@ -182,7 +189,7 @@ pub fn poll() -> Vec<DeviceBattery> {
             DIGCF_ALLCLASSES | DIGCF_PRESENT,
         );
         if devs == -1isize {
-            return Vec::new();
+            return BtPoll::default();
         }
 
         let mut index = 0u32;
@@ -217,6 +224,9 @@ pub fn poll() -> Vec<DeviceBattery> {
             };
 
             let entry = entries.entry(cid).or_default();
+            if is_main {
+                entry.main = true;
+            }
 
             let connected = bool_prop(devs, &dd, &K_IS_CONNECTED);
             if let Some(c) = connected {
@@ -244,33 +254,44 @@ pub fn poll() -> Vec<DeviceBattery> {
         SetupDiDestroyDeviceInfoList(devs);
     }
 
-    let mut result = Vec::new();
+    let mut devices = Vec::new();
+    let mut inventory = Vec::new();
     for (cid, mut entry) in entries {
-        let Some(percent) = entry.percent.take() else {
-            continue;
-        };
         let online = if entry.conn_seen {
             entry.connected
         } else {
             true
         };
-        if !online {
-            continue;
-        }
         let name = entry
             .main_name
             .take()
             .or_else(|| (!entry.any_name.is_empty()).then_some(entry.any_name))
             .unwrap_or_else(|| "蓝牙设备".to_string());
-        result.push(DeviceBattery {
-            key: format!("bt:{cid}"),
-            kind: guess_kind(&name),
-            name,
-            percent,
-            charging: false,
-            full: false,
-            source: "蓝牙",
-        });
+        let percent = entry.percent.take();
+        if let Some(percent) = percent {
+            devices.push(DeviceBattery {
+                key: format!("bt:{cid}"),
+                kind: guess_kind(&name),
+                name: name.clone(),
+                percent,
+                charging: false,
+                full: false,
+                connected: online,
+                source: "蓝牙",
+            });
+        }
+        if entry.main || percent.is_some() {
+            let batt = percent
+                .map(|p| format!("{p}%"))
+                .unwrap_or_else(|| "--".to_string());
+            inventory.push(format!(
+                "{}  {}  {}",
+                name,
+                batt,
+                if online { "已连接" } else { "离线" }
+            ));
+        }
     }
-    result
+    inventory.sort();
+    BtPoll { devices, inventory }
 }

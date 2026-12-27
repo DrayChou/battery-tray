@@ -237,6 +237,7 @@ pub fn poll() -> Vec<DeviceBattery> {
             percent,
             charging: false,
             full: false,
+            connected: true,
             source: "HID",
         });
     }
